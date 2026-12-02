@@ -1,0 +1,184 @@
+---
+- name: Collect Linux VM inventory information
+  hosts: all
+  become: yes
+  gather_facts: yes
+
+  vars:
+    report_dir: "./reports"
+
+  tasks:
+
+    # --------------------------------------------------
+    # 1. MACHINE ID
+    # --------------------------------------------------
+
+    - name: Read machine ID
+      ansible.builtin.command: cat /etc/machine-id
+      register: machine_id
+      changed_when: false
+      failed_when: false
+
+    # --------------------------------------------------
+    # 2. DBUS IDENTIFIER
+    # --------------------------------------------------
+
+    - name: Check D-Bus machine ID
+      ansible.builtin.shell: |
+        if [ -e /var/lib/dbus/machine-id ] || [ -L /var/lib/dbus/machine-id ]; then
+          echo "Path: /var/lib/dbus/machine-id"
+          echo "Target: $(readlink -f /var/lib/dbus/machine-id)"
+          echo "ID: $(cat /var/lib/dbus/machine-id)"
+        else
+          echo "Not present"
+        fi
+      register: dbus_id
+      changed_when: false
+      failed_when: false
+
+    # --------------------------------------------------
+    # 3. SSH HOST KEYS
+    # --------------------------------------------------
+
+    - name: Collect SSH host key fingerprints
+      ansible.builtin.shell: |
+        for f in /etc/ssh/ssh_host_*_key.pub; do
+          [ -f "$f" ] || continue
+          ssh-keygen -lf "$f"
+        done
+      register: ssh_host_keys
+      changed_when: false
+      failed_when: false
+
+    # --------------------------------------------------
+    # 4. SSH USERS
+    # --------------------------------------------------
+
+    - name: Collect login-capable local accounts
+      ansible.builtin.shell: |
+        awk -F: '$7 != "" && $7 !~ /(nologin|false)$/ {
+          printf "Username: %s | UID: %s | GID: %s | Home: %s | Shell: %s\n", $1, $3, $4, $6, $7
+        }' /etc/passwd
+      register: ssh_users
+      changed_when: false
+
+    - name: Find users with authorized SSH keys
+      ansible.builtin.shell: |
+        while IFS=: read -r user password uid gid gecos home shell; do
+          keyfile="${home}/.ssh/authorized_keys"
+          if [ -f "$keyfile" ]; then
+            echo "$user: $keyfile"
+          fi
+        done < /etc/passwd
+      register: authorized_ssh_users
+      changed_when: false
+
+    # --------------------------------------------------
+    # 5. CLOUD-INIT
+    # --------------------------------------------------
+
+    - name: Check cloud-init installation
+      ansible.builtin.command: dpkg-query -W -f='${Status}' cloud-init
+      register: cloud_init
+      changed_when: false
+      failed_when: false
+
+    # --------------------------------------------------
+    # 6. SYSTEM HOSTNAME
+    # --------------------------------------------------
+
+    - name: Get hostname information
+      ansible.builtin.command: hostnamectl
+      register: hostname_info
+      changed_when: false
+      failed_when: false
+
+    # --------------------------------------------------
+    # 7. BUILD INVENTORY REPORT
+    # --------------------------------------------------
+
+    - name: Assemble inventory report
+      ansible.builtin.set_fact:
+
+        vm_inventory:
+
+          collection_date: "{{ ansible_date_time.iso8601 }}"
+
+          identity:
+            hostname: "{{ ansible_hostname }}"
+            fqdn: "{{ ansible_fqdn }}"
+            machine_id: "{{ machine_id.stdout | default('Unknown') }}"
+            dbus_identifier: "{{ dbus_id.stdout_lines | default([]) }}"
+
+          operating_system:
+            distribution: "{{ ansible_distribution }}"
+            version: "{{ ansible_distribution_version }}"
+            release: "{{ ansible_distribution_release }}"
+            kernel: "{{ ansible_kernel }}"
+            architecture: "{{ ansible_architecture }}"
+            os_family: "{{ ansible_os_family }}"
+
+          hostname_configuration:
+            hostnamectl: "{{ hostname_info.stdout_lines | default([]) }}"
+
+          ssh:
+            host_key_fingerprints: "{{ ssh_host_keys.stdout_lines | default([]) }}"
+            login_capable_users: "{{ ssh_users.stdout_lines | default([]) }}"
+            users_with_authorized_keys: "{{ authorized_ssh_users.stdout_lines | default([]) }}"
+
+          cpu:
+            vcpus: "{{ ansible_processor_vcpus }}"
+            model: "{{ ansible_processor[2] | default('Unknown') }}"
+            processor_information: "{{ ansible_processor }}"
+
+          memory:
+            total_mb: "{{ ansible_memtotal_mb }}"
+            free_mb: "{{ ansible_memfree_mb }}"
+
+          disks: >-
+            {{
+              ansible_mounts | map('combine', {}) | list
+            }}
+
+          network:
+            interfaces: "{{ ansible_interfaces }}"
+            ipv4_addresses: "{{ ansible_all_ipv4_addresses }}"
+            ipv6_addresses: "{{ ansible_all_ipv6_addresses }}"
+            default_ipv4: "{{ ansible_default_ipv4 | default({}) }}"
+            default_gateway: "{{ ansible_default_ipv4.gateway | default('Unknown') }}"
+            mac_address: "{{ ansible_default_ipv4.macaddress | default('Unknown') }}"
+
+          virtualization:
+            type: "{{ ansible_virtualization_type }}"
+            role: "{{ ansible_virtualization_role }}"
+
+          cloud_init:
+            installed: "{{ cloud_init.rc == 0 }}"
+
+    # --------------------------------------------------
+    # 8. DISPLAY REPORT
+    # --------------------------------------------------
+
+    - name: Display inventory report
+      ansible.builtin.debug:
+        var: vm_inventory
+
+    # --------------------------------------------------
+    # 9. SAVE JSON REPORT ON ANSIBLE CONTROLLER
+    # --------------------------------------------------
+
+    - name: Create local report directory
+      ansible.builtin.file:
+        path: "{{ report_dir }}"
+        state: directory
+        mode: '0755'
+      delegate_to: localhost
+      become: false
+
+    - name: Save inventory as JSON
+      ansible.builtin.copy:
+        content: "{{ vm_inventory | to_nice_json }}"
+        dest: "{{ report_dir }}/{{ inventory_hostname }}.json"
+        mode: '0644'
+      delegate_to: localhost
+      become: false
