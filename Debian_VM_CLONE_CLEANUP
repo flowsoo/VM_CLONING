@@ -1,0 +1,50 @@
+DEBIAN VM CLEANUP
+
+
+
+1. Reset the machine ID (essential)
+On the cloned VM, run:
+sudo truncate -s 0 /etc/machine-id
+sudo systemd-machine-id-setup
+
+Verify:
+cat /etc/machine-id
+
+It should contain a new, unique 32-character ID.
+2. Reset the D-Bus identifier
+Debian uses D-Bus in the same way as SUSE. Reset its machine ID:
+sudo rm -f /var/lib/dbus/machine-id
+sudo dbus-uuidgen --ensure
+
+Check the result:
+ls -l /var/lib/dbus/machine-id
+cat /var/lib/dbus/machine-id
+
+On modern Debian installations, /var/lib/dbus/machine-id is often a symbolic link to /etc/machine-id. This is normal.
+3. Generate new SSH host keys
+This is important to prevent the original and cloned VMs from having identical SSH identities.
+
+Run:
+sudo rm -f /etc/ssh/ssh_host_*
+sudo ssh-keygen -A
+
+Verify the new keys:
+ls -l /etc/ssh/ssh_host_*
+
+Optionally restart the SSH service:
+sudo systemctl restart ssh
+
+4. Change the hostname
+Set the new hostname:
+sudo hostnamectl set-hostname new-server-name
+
+Check the hostname:
+hostnamectl
+
+Also check the following files:
+
+/etc/hostname
+sudo nano /etc/hostname
+
+/etc/hosts
+sudo nano /etc/hosts
